@@ -2322,6 +2322,11 @@ html,body{overflow-x:hidden}
     <h1 class="menu-title" aria-label="Crown &amp; Crypt"><img src="brand/title-lockup.png" alt=""></h1>
   </div>
   <nav class="menu" aria-label="Main menu">
+    <button class="entry key" id="go-continue" hidden>
+      <span class="e-ico"><svg viewBox="0 0 24 24" fill="none"><path d="M8 5.5v13l10.5-6.5L8 5.5z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></span>
+      <span class="e-t">Continue</span>
+      <span class="e-meta" id="cont-meta"></span>
+    </button>
     <button class="entry key" id="go-run">
       <span class="e-ico"><svg viewBox="0 0 24 24" fill="none"><path d="M4 20V7.4c0-.7.4-1.2 1-1.4 3-1.1 6-1.1 9 0s6 1.1 9 0v9.6c-3 1.1-6 1.1-9 0s-6-1.1-9 0" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M4 20v2.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></span>
       <span class="e-t">The March</span>
@@ -2622,7 +2627,7 @@ const DESIGN = false;
 /* the game's version, shown small at the foot of the menu: the release and,
    in brackets, the build, which is the published version's number and goes
    up by one with every publish (see CLAUDE.md, Publishing) */
-const VERSION = "1.0.1", BUILD = 234;
+const VERSION = "1.0.2", BUILD = 235;
 /* the browser teaser on the website (tools/build-release.js --demo): the
    tutorial and The First March, the rest of the road only in name, and the
    purchase sheet pointing at the full game instead of a store */
@@ -7987,6 +7992,7 @@ function renderBar(){
   document.getElementById("btn-restart").classList.toggle("glow", S.result === "lost");
 
   if(S.result!=="playing"){
+    Resume.clear();
     const won = S.result==="won";
     /* the win or loss piece is music, and Music off means none: a short
        "won" or "lost" jingle used to stand in for it (the owner heard it
@@ -8409,8 +8415,9 @@ function tap(x,y){
       /* it lands and stays in hand. Targets wait for the second tap, so a
          knight is never mid-swing by accident, unless the settings say to
          raise the weapon as soon as it lands */
-      if(Settings.on("aim")){ beginAim(cur); return; }
+      if(Settings.on("aim")){ Resume.save(); beginAim(cur); return; }
       mode = "idle"; pending = null; aim = [];
+      Resume.save();
       render();
       return;
     }
@@ -8450,6 +8457,7 @@ function resetTurn(){
   unitEls.forEach(el => el.remove()); unitEls.clear();
   E.drain();
   Sfx.play("reset", "switch");
+  Resume.save();
   render();
 }
 elReset.onclick = resetTurn;
@@ -8462,6 +8470,7 @@ function undoMove(){
   u.moved = false;
   undoSnap = null;
   mode = "idle"; pending = null; aim = [];
+  Resume.save();
   render();
 }
 
@@ -8501,6 +8510,7 @@ async function doStrike(){
   });
   if(S !== game) return;
   striking = false;
+  if(S.result === "playing") Resume.save();
   render();
 }
 
@@ -8582,6 +8592,7 @@ async function endTurn(){
   busy = false;
   turnSnap = structuredClone(S);
   render();
+  if(S.result === "playing") Resume.save();
   /* the knights' turn comes back in silence (the owner's word, 2026-09-26: the drum
      and six candidates after it all turned down); a hex taking hold still sounds */
   if(S.result === "playing") setTimeout(tighten, 550);
@@ -8610,7 +8621,7 @@ function resultTrack(won){
   const k = S && S.def && S.def[won ? "winMusic" : "lossMusic"];
   return k && MUSIC[k] ? k : won ? WIN_DEFAULT : LOSS_DEFAULT;
 }
-function start(idx){
+function start(idx, boot){
   if(typeof idx === "number"){ missionIdx = idx; draftDef = null; }
   const def = draftDef || missionDef(missionIdx);
   /* every way into a field, Try again, Replay and the restart button among
@@ -8632,6 +8643,7 @@ function start(idx){
      a field of the player's own or under test keeps its own */
   brief = ctx.kind === "run" ? "" : S.def.brief || "";
   hint = null; thinking = false; hintAsk = false; restartAsk = false; fieldHints = S.def.hints || 0;
+  if(!boot) Resume.clear();
   turnSnap = structuredClone(S);
   render();
 }
@@ -10955,13 +10967,14 @@ const Achieve = (() => {
   }
   const counts = () => ctx.kind === "tutorial" || ctx.kind === "run";
   /* the store's own rating sheet, asked once: a few seconds after the win
-     that completes The First March, when the player has seen what the game
-     is (Version 234). The store decides whether it shows. */
+     that reaches 3 cleared fields on The First March, when the player has seen
+     what the game is (Version 234, tuned in Version 235). The store decides
+     whether it shows. */
   function rate(){
     if(ctx.kind !== "run") return;
     try { if(localStorage.getItem("barrow.rate.v1")) return; } catch(e){ return; }
     const first = March.marches(March.fields())[0];
-    if(!first || !first.fields.length || !first.fields.every(f => March.isWon(f.key))) return;
+    if(!first || first.fields.filter(f => March.isWon(f.key)).length < 3) return;
     try { localStorage.setItem("barrow.rate.v1", String(Date.now())); } catch(e){}
     setTimeout(() => { try { const n = gc() || pg(); if(n && n.review) n.review().catch(() => {}); } catch(e){} }, 3500);
   }
@@ -11279,6 +11292,54 @@ const March = (() => {
    the pencils on the tutorial. It is a tool for making the fields, on while
    they are being made; at launch it goes, to come back later as something
    the player earns */
+/* mid-battle state kept across background kills (M-02) and surfaced by
+   Continue on the main menu (S-02), Version 235 */
+const Resume = (() => {
+  const KEY = "barrow.resume.v1";
+  const playable = () => S && S.result === "playing" && !busy && !striking && (ctx.kind === "run" || ctx.kind === "tutorial");
+  return {
+    save(force){
+      if(!playable()) return;
+      const begun = S.turn > 1 || S.units.some(k => k.side === "knight" && (k.moved || k.acted));
+      if(!force && !begun) return;
+      try {
+        localStorage.setItem(KEY, JSON.stringify({
+          ctx: {kind: ctx.kind, at: ctx.at, key: ctx.key},
+          S, turnSnap, fieldHints
+        }));
+      } catch(e){}
+    },
+    read(){
+      try {
+        const v = JSON.parse(localStorage.getItem(KEY) || "null");
+        if(!v || !v.ctx || !v.S || v.S.result !== "playing") return null;
+        if(!Array.isArray(v.S.tiles) || !Array.isArray(v.S.units)) return null;
+        if(v.ctx.kind === "run"){
+          const list = March.fields();
+          const at = list.findIndex(f => f.key === v.ctx.key);
+          if(at < 0 || !March.open(at, list)) return null;
+          v.ctx.at = at;
+          return v;
+        }
+        if(v.ctx.kind === "tutorial"){
+          if(typeof v.ctx.at !== "number" || v.ctx.at < 0 || v.ctx.at >= E.MISSIONS.length) return null;
+          return v;
+        }
+        return null;
+      } catch(e){ return null; }
+    },
+    clear(kind){
+      try {
+        if(kind){
+          const v = JSON.parse(localStorage.getItem(KEY) || "null");
+          if(!v || !v.ctx || v.ctx.kind !== kind) return;
+        }
+        localStorage.removeItem(KEY);
+      } catch(e){}
+    }
+  };
+})();
+
 /* ============================================================
    SCREENS
    ============================================================ */
@@ -11310,6 +11371,27 @@ const App = (() => {
     el("back-label").textContent = kind === "tutorial" ? "Tutorial" : kind === "test" ? "Editor"
       : kind === "run" ? "The March" : "Levels";
     el("btn-edit").hidden = kind !== "test";
+    show("game");
+  }
+  function restore(saved){
+    ctx = {kind: saved.ctx.kind, at: saved.ctx.at, key: saved.ctx.key};
+    if(ctx.kind === "tutorial"){ missionIdx = ctx.at; draftDef = null; }
+    else draftDef = saved.S.def;
+    S = saved.S;
+    Music.play(battleTrack(S.def));
+    hold(null); mode = "idle"; pending = null; undoSnap = null; busy = false;
+    striking = false; actingId = null; sounded = null;
+    elMarks.querySelectorAll(".fly").forEach(n => n.remove());
+    unitEls.forEach(el => el.remove()); unitEls.clear();
+    E.drain();
+    document.getElementById("board").dataset.biome = S.def.biome || "hall";
+    brief = ctx.kind === "run" ? "" : S.def.brief || "";
+    hint = null; thinking = false; hintAsk = false; restartAsk = false;
+    fieldHints = typeof saved.fieldHints === "number" ? saved.fieldHints : (S.def.hints || 0);
+    turnSnap = saved.turnSnap || structuredClone(S);
+    el("back-label").textContent = ctx.kind === "tutorial" ? "Tutorial" : "The March";
+    el("btn-edit").hidden = true;
+    render();
     show("game");
   }
   const toDef = levelDef;
@@ -11475,6 +11557,22 @@ const App = (() => {
     el("menu-ver").textContent = "Version " + VERSION + " (" + BUILD + ")";
     const n = Progress.count(), total = E.MISSIONS.length;
     const road = March.fields(), wonN = road.filter(f => March.isWon(f.key)).length;
+    const saved = Resume.read();
+    const nextAt = road.findIndex((f, i) => March.open(i, road) && !March.isWon(f.key));
+    const contBtn = el("go-continue");
+    if(saved){
+      contBtn.hidden = false;
+      el("cont-meta").textContent = (saved.S.def.name || "Field") + ", turn " + saved.S.turn;
+      contBtn.onclick = () => restore(saved);
+    } else if(nextAt >= 0 && (n > 0 || wonN > 0)){
+      contBtn.hidden = false;
+      el("cont-meta").textContent = road[nextAt].def.name;
+      contBtn.onclick = () => playField(nextAt);
+    } else {
+      contBtn.hidden = true;
+      contBtn.onclick = null;
+    }
+    el("go-run").classList.toggle("key", contBtn.hidden);
     el("run-progress").textContent = !road.length ? "No fields yet" : wonN === road.length ? "All won"
       : wonN ? wonN + " of " + road.length + " won" : road.length + " fields";
     el("tut-progress").textContent = n === 0 ? total + " fields" : n === total ? "All cleared" : n + " of " + total;
@@ -11673,11 +11771,11 @@ const App = (() => {
     box.appendChild(pair);
     forget("Forget the tutorial", "Its seven fields start over.",
       () => "Your wins on the tutorial's seven fields go, and it starts over from the first. This cannot be undone.",
-      () => { Progress.forget(); Met.forget(); }, pair);
+      () => { Progress.forget(); Met.forget(); Resume.clear("tutorial"); }, pair);
     forget("Forget the march", "Locks the road again and clears its stars and hints.",
       () => "Your wins, stars and hints on the road go, and it locks again from its first field." +
         (Unlock.owned() ? " The full road stays bought." : "") + " This cannot be undone.",
-      () => { March.forget(); Stars.forget(); Hints.forget(); }, pair);
+      () => { March.forget(); Stars.forget(); Hints.forget(); Resume.clear("run"); }, pair);
     /* Apple asks for the privacy policy inside the app (5.1.1(i)): the site's
        support and privacy pages, never its home (it names the paid road) */
     const help = document.createElement("div");
@@ -11981,10 +12079,12 @@ const App = (() => {
       '<p style="color:var(--bone-dim);margin-top:8px">Seven quick fields teach you the trade.</p>',
       [["Start the tutorial", () => { done(); play("tutorial", null, 0); }, "key"], ["Skip it", done]]);
   }
+  document.addEventListener("visibilitychange", () => { if(document.hidden && current === "game") Resume.save(true); });
+  addEventListener("pagehide", () => { if(current === "game") Resume.save(true); });
   return {show, playTest: def => play("test", def), playField};
 })();
 
-start();
+start(undefined, true);
 App.show("menu");
 Achieve.start();
 Unlock.start();
